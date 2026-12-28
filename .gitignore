@@ -1,0 +1,33 @@
+# Local notes and unused legacy scripts
+NOTES.md
+rain_zmq_bridge.js
+sync_and_build.sh
+rain_src/patch_tzst_appid.py
+rain_src/java/com/winlator/rain/RainDeviceProfile.java
+rain_src/java/com/winlator/rain/RainGameOverlay.java
+rain_src/java/com/winlator/rain/RainRuntimeSetup.java
+
+# Upstream checkouts, downloads, and build outputs
+upstream/
+downloads/
+build/
+tmp/
+
+# Binaries, archives, and release signing files
+*.apk
+*.idsig
+*.tar*
+*.tzst
+*.zip
+*.jks
+*.p12
+*.keystore
+
+# Local environment, logs, and editor metadata
+.env
+*.local
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
