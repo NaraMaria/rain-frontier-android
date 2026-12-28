@@ -809,7 +809,8 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.4"')
+bs = bs.replace('versionCode 68', 'versionCode 69')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-1"')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'
 assert old_ph in bs, "manifestPlaceholders line not found in app/build.gradle"

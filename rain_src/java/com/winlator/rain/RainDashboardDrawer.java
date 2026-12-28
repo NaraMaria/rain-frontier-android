@@ -64,6 +64,7 @@ public final class RainDashboardDrawer {
     public static final String KEY_LOW_RAM = "ov_low_ram";
     public static final String KEY_PAD_VISIBLE = "ov_pad_vis";
     public static final String KEY_AUTO_HIDE_PAD = "ov_auto_hide_pad";
+    public static final String KEY_PAD_HAPTICS = "ov_pad_haptics";
     public static final String KEY_PAD_OPACITY = "ov_pad_opacity"; // 20..90 (default 45)
     public static final String KEY_PAD_SCALE = "ov_pad_scale";     // 70..130 (default 100 -> 1.0x)
     public static final String KEY_TOUCH_DRAG_CAM = "ov_touch_drag_cam"; // boolean (default true)
@@ -316,6 +317,17 @@ public final class RainDashboardDrawer {
                         autoHide[0] = on;
                         prefs.edit().putBoolean(KEY_AUTO_HIDE_PAD, on).apply();
                         pushPad.run();
+                    }), rowLp);
+
+            boolean padHaptics = prefs.getBoolean(KEY_PAD_HAPTICS, true);
+            tabBody.addView(makeSwitchRow(d,
+                    "Button Vibration",
+                    "Vibrates when pressing on-screen virtual gamepad buttons.",
+                    padHaptics,
+                    on -> {
+                        prefs.edit().putBoolean(KEY_PAD_HAPTICS, on).apply();
+                        androidx.preference.PreferenceManager.getDefaultSharedPreferences(activity)
+                                .edit().putBoolean("touchscreen_haptics_enabled", on).apply();
                     }), rowLp);
 
             LinearLayout rHw = makeGuildCard(d, true);

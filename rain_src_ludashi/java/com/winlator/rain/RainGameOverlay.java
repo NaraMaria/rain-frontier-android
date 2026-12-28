@@ -202,6 +202,9 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
         gamepadProfile = findVirtualGamepadProfile();
         boolean padVis = prefs.getBoolean(RainDashboardDrawer.KEY_PAD_VISIBLE, true);
         boolean autoHide = prefs.getBoolean(RainDashboardDrawer.KEY_AUTO_HIDE_PAD, false);
+        boolean padHaptics = prefs.getBoolean(RainDashboardDrawer.KEY_PAD_HAPTICS, true);
+        androidx.preference.PreferenceManager.getDefaultSharedPreferences(activity)
+                .edit().putBoolean("touchscreen_haptics_enabled", padHaptics).apply();
         int opacityPct = prefs.getInt(RainDashboardDrawer.KEY_PAD_OPACITY, 45);
         int scalePct = prefs.getInt(RainDashboardDrawer.KEY_PAD_SCALE, 100);
         applyVirtualPadSettings(padVis, autoHide, opacityPct, scalePct);
