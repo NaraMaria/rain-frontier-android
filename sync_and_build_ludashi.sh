@@ -596,10 +596,8 @@ old_hud = """        int hudMode = !hudOn ? FrameRating.Mode.DISABLED.ordinal()
         c.setDrives("D:" + AppUtils.DIRECTORY_DOWNLOADS
                 + "E:" + AppUtils.INTERNAL_STORAGE
                 + "F:" + gameDir);"""
-new_hud = """        boolean hudAny = prefs.getBoolean(RainDashboardDrawer.KEY_HUD_FPS, false) || hudExtra;
-        int hudMode = (!hudOn || !hudAny) ? 0 : (hudExtra ? 3 : 1);
-        c.putExtra("hudMode", String.valueOf(hudMode));
-        c.setShowFPS(hudOn && hudAny);
+new_hud = """        c.putExtra("hudMode", "0");
+        c.setShowFPS(false);
 
         c.setDrives("D:" + Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).getAbsolutePath()
                 + "E:" + Environment.getExternalStorageDirectory().getAbsolutePath()
@@ -809,8 +807,8 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionCode 68', 'versionCode 69')
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-1"')
+bs = bs.replace('versionCode 68', 'versionCode 70')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-2"')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'
 assert old_ph in bs, "manifestPlaceholders line not found in app/build.gradle"
@@ -1239,6 +1237,14 @@ new_4f = """        touchpadView.setFourFingersTapCallback(() -> {
         });"""
 assert old_4f in xs, "fourFingersTapCallback not found"
 xs = xs.replace(old_4f, new_4f, 1)
+
+# Disable upstream WinlatorHUD / duplicate FrameRating in Rain mode (RainGameOverlay owns the single HUD)
+old_uhud = """        if (container != null) {
+            int hudMode = getHudMode();"""
+new_uhud = """        if (container != null && !getIntent().getBooleanExtra("rain_return_to_launcher", false)) {
+            int hudMode = getHudMode();"""
+assert old_uhud in xs, "upstream hudMode block not found"
+xs = xs.replace(old_uhud, new_uhud, 1)
 
 # Only bind renderer.setFrameRating(classicHud) in Rain mode when hudMode > 0
 old_obs = "        AppUtils.observeSoftKeyboardVisibility(drawerLayout, renderer::setScreenOffsetYRelativeToCursor);"

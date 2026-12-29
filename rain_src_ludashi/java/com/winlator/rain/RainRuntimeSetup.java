@@ -45,7 +45,10 @@ public final class RainRuntimeSetup {
                 || msvcpCheck.length() < 400000L
                 || ipaCheck.length() < 1000000L;
 
-        if (!needSetup) return;
+        if (!needSetup) {
+            ensureBorderlessWindow(wineDir);
+            return;
+        }
 
         Log.i(TAG, "Running Rain Ludashi runtime setup (" + SETUP_VERSION + ") for container " + container.id);
         boolean vcOk = RainVcRedistInstaller.ensureInstalled(context, syswow64.isDirectory() ? syswow64 : system32);
@@ -72,9 +75,9 @@ public final class RainRuntimeSetup {
             if (!needCopy && "keyconfig.cfg".equals(name)) {
                 try {
                     String head = FileUtils.readString(dst);
-                    if (head != null && !head.contains("Xidi Virtual Controller") && head.contains("Virtual Gamepad")) {
+                    if (head != null && !head.contains("0001FFFF-0000-0000-5849-444956430000")) {
                         needCopy = true;
-                        Log.i(TAG, "Restoring Xidi keyconfig.cfg (was overwritten by Virtual Gamepad)");
+                        Log.i(TAG, "Installing Xidi keyconfig.cfg (replaced default/non-Xidi layout)");
                     }
                 } catch (Throwable ignored) {}
             }
@@ -304,6 +307,7 @@ public final class RainRuntimeSetup {
             reg.setStringValue("Software\\Wine\\DllOverrides", "dinput8", "native,builtin");
 
             reg.setStringValue("Software\\Wine\\X11 Driver", "Decorated", "N");
+            reg.setStringValue("Software\\Wine\\X11 Driver", "Managed", "N");
             reg.setStringValue("Control Panel\\Desktop", "FontSmoothing", "2");
             reg.setDwordValue("Control Panel\\Desktop", "FontSmoothingType", 1);
 
@@ -345,6 +349,17 @@ public final class RainRuntimeSetup {
             } catch (Throwable t) {
                 Log.e(TAG, "system.reg font update failed: " + t.getMessage(), t);
             }
+        }
+    }
+
+    private static void ensureBorderlessWindow(File wineDir) {
+        File userReg = new File(wineDir, "user.reg");
+        if (!userReg.isFile()) return;
+        try (WineRegistryEditor reg = new WineRegistryEditor(userReg)) {
+            reg.setStringValue("Software\\Wine\\X11 Driver", "Decorated", "N");
+            reg.setStringValue("Software\\Wine\\X11 Driver", "Managed", "N");
+        } catch (Throwable t) {
+            Log.w(TAG, "ensureBorderlessWindow skipped: " + t.getMessage());
         }
     }
 
