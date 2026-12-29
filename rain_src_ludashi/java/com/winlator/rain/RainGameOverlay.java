@@ -45,7 +45,9 @@ import java.util.Map;
 public final class RainGameOverlay implements RainDashboardDrawer.Host {
     private static final String TAG = "RainGameOverlay";
     private static final int VIRTUAL_GAMEPAD_ID = 3;
+    public static final int REQ_IMPORT_LAYOUT = 9913;
     private static volatile boolean sessionActive = false;
+    private volatile boolean editingControls = false;
 
     public static boolean isSessionActive() {
         return sessionActive;
@@ -106,11 +108,19 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
         @Override
         public void run() {
             if (watchdogStopped || !sessionActive || watchdogExec.isShutdown()) return;
+            if (editingControls) {
+                handler.postDelayed(clientWatchdogRun, WATCHDOG_INTERVAL_MS);
+                return;
+            }
             watchdogExec.execute(() -> {
-                if (watchdogStopped || !sessionActive) return;
+                if (watchdogStopped || !sessionActive || editingControls) return;
                 boolean alive = RainRuntimeSetup.isClientExeRunning();
                 handler.post(() -> {
                     if (watchdogStopped || !sessionActive) return;
+                    if (editingControls) {
+                        handler.postDelayed(clientWatchdogRun, WATCHDOG_INTERVAL_MS);
+                        return;
+                    }
                     if (alive) {
                         seenClientExe = true;
                         clientMissCount = 0;
@@ -419,6 +429,7 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
     }
 
     public void onControlsEdited() {
+        editingControls = false;
         inputControlsManager.loadProfiles(true);
         baseScales.clear();
         gamepadProfile = findVirtualGamepadProfile();
@@ -427,6 +438,30 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
                 prefs.getBoolean(RainDashboardDrawer.KEY_AUTO_HIDE_PAD, false),
                 prefs.getInt(RainDashboardDrawer.KEY_PAD_OPACITY, 45),
                 prefs.getInt(RainDashboardDrawer.KEY_PAD_SCALE, 100));
+    }
+
+    public void onLayoutFilePicked(Intent data) {
+        if (data == null || data.getData() == null || inputControlsManager == null) return;
+        android.net.Uri uri = data.getData();
+        try (java.io.InputStream is = activity.getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new java.io.IOException("Cannot open file");
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+            org.json.JSONObject json = new org.json.JSONObject(bos.toString("UTF-8"));
+            inputControlsManager.loadProfiles(true);
+            ControlsProfile imported = inputControlsManager.importProfile(json);
+            if (imported != null) {
+                prefs.edit().putInt(RainDashboardDrawer.KEY_PAD_PROFILE_ID, imported.id).apply();
+                onPadProfileChanged(imported.id);
+                Toast.makeText(activity, "Layout imported: " + imported.getName(), Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(activity, "Invalid .icp layout file", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(activity, "Import failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
     }
 
     public void destroy() {
@@ -440,7 +475,10 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
 
     private ControlsProfile findVirtualGamepadProfile() {
         if (inputControlsManager == null) return null;
-        ControlsProfile p = inputControlsManager.getProfile(VIRTUAL_GAMEPAD_ID);
+        int prefId = prefs.getInt(RainDashboardDrawer.KEY_PAD_PROFILE_ID, VIRTUAL_GAMEPAD_ID);
+        ControlsProfile p = inputControlsManager.getProfile(prefId);
+        if (p != null) return p;
+        p = inputControlsManager.getProfile(VIRTUAL_GAMEPAD_ID);
         if (p != null) return p;
         ArrayList<ControlsProfile> list = inputControlsManager.getProfiles(true);
         for (ControlsProfile cp : list) {
@@ -550,6 +588,33 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
     }
 
     @Override
+    public void openImportLayout() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "application/octet-stream", "*/*"});
+            activity.startActivityForResult(intent, REQ_IMPORT_LAYOUT);
+        } catch (Throwable t) {
+            Toast.makeText(activity, "Cannot open file picker: " + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void onPadProfileChanged(int profileId) {
+        if (inputControlsManager == null) return;
+        inputControlsManager.loadProfiles(true);
+        baseScales.clear();
+        gamepadProfile = inputControlsManager.getProfile(profileId);
+        if (gamepadProfile == null) gamepadProfile = findVirtualGamepadProfile();
+        applyVirtualPadSettings(
+                prefs.getBoolean(RainDashboardDrawer.KEY_PAD_VISIBLE, true),
+                prefs.getBoolean(RainDashboardDrawer.KEY_AUTO_HIDE_PAD, false),
+                prefs.getInt(RainDashboardDrawer.KEY_PAD_OPACITY, 45),
+                prefs.getInt(RainDashboardDrawer.KEY_PAD_SCALE, 100));
+    }
+
+    @Override
     public void toggleKeyboard() {
         toggleKeyboardWithDelay(220L);
     }
@@ -570,8 +635,10 @@ public final class RainGameOverlay implements RainDashboardDrawer.Host {
             ControlsProfile p = gamepadProfile != null ? gamepadProfile : findVirtualGamepadProfile();
             Intent i = new Intent(activity, ControlsEditorActivity.class);
             if (p != null) i.putExtra("profile_id", p.id);
+            editingControls = true;
             activity.startActivityForResult(i, 9912);
         } catch (Throwable t) {
+            editingControls = false;
             Toast.makeText(activity, "Cannot open layout editor: " + t.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }

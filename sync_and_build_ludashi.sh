@@ -76,8 +76,12 @@ s = s.replace("prefs.getBoolean(KEY_HUD_FPS, true)", "prefs.getBoolean(KEY_HUD_F
 s = s.replace("prefs.getBoolean(KEY_AUTO_HIDE_PAD, true)", "prefs.getBoolean(KEY_AUTO_HIDE_PAD, false)")
 s = s.replace("Vortek + WineD3D", "System Vulkan + WineD3D")
 s = s.replace(
+    '    public static final String KEY_SAFE_MODE = "ov_safe_mode";',
+    '    public static final String KEY_SAFE_MODE = "ov_safe_mode";\n    public static final String KEY_PAD_PROFILE_ID = "ov_pad_profile_id";'
+)
+s = s.replace(
     "void openImportLauncherExe();",
-    "void openImportLauncherExe();\n        void openImportCustomDriver();\n        void toggleKeyboard();"
+    "void openImportLauncherExe();\n        void openImportCustomDriver();\n        void toggleKeyboard();\n        void openImportLayout();\n        void onPadProfileChanged(int profileId);"
 )
 s = s.replace(
     "import com.winlator.cmod.ExternalControllerBindingsActivity;",
@@ -95,7 +99,9 @@ new_map_btn = """            btnMap.setOnClickListener(v -> {
                     return;
                 }
                 InputControlsManager icm = new InputControlsManager(activity);
-                ControlsProfile prof = icm.getProfile(3);
+                int activePadId = prefs.getInt(KEY_PAD_PROFILE_ID, 3);
+                ControlsProfile prof = icm.getProfile(activePadId);
+                if (prof == null) prof = icm.getProfile(3);
                 if (prof == null) {
                     java.util.ArrayList<ControlsProfile> list = icm.getProfiles(true);
                     if (!list.isEmpty()) prof = list.get(0);
@@ -118,7 +124,116 @@ old_edit_btn = """            bEdit.setOnClickListener(v -> {
                 host.openControlsEditor();
             });
             tabBody.addView(bEdit, rowLp);"""
-new_edit_btn = """            bEdit.setOnClickListener(v -> {
+new_edit_btn = """            InputControlsManager layoutIcm = new InputControlsManager(activity);
+            final java.util.ArrayList<ControlsProfile> allProfiles = layoutIcm.getProfiles(true);
+            int curProfId = prefs.getInt(KEY_PAD_PROFILE_ID, 3);
+            ControlsProfile curProfTmp = layoutIcm.getProfile(curProfId);
+            if (curProfTmp == null) curProfTmp = layoutIcm.getProfile(3);
+            if (curProfTmp == null && !allProfiles.isEmpty()) curProfTmp = allProfiles.get(0);
+            final ControlsProfile[] activeProfRef = {curProfTmp};
+
+            LinearLayout rProf = makeGuildCard(d, true);
+            rProf.addView(makeCardTitle("Layout Profile"));
+            final TextView tProfName = makeCardDesc(d,
+                    "Active: " + (activeProfRef[0] != null ? activeProfRef[0].getName() : "None"));
+            rProf.addView(tProfName);
+
+            LinearLayout pRow1 = new LinearLayout(activity);
+            pRow1.setOrientation(LinearLayout.HORIZONTAL);
+            pRow1.setPadding(0, Math.round(8 * d), 0, 0);
+
+            Button bSwitch = makeRainPillBtn(d, "Switch", false);
+            bSwitch.setTextSize(12f);
+            bSwitch.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+            bSwitch.setOnClickListener(v -> {
+                layoutIcm.loadProfiles(true);
+                java.util.ArrayList<ControlsProfile> list = layoutIcm.getProfiles(true);
+                if (list.isEmpty()) {
+                    Toast.makeText(activity, "No layout profiles found.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                int selId = activeProfRef[0] != null ? activeProfRef[0].id : -1;
+                CharSequence[] names = new CharSequence[list.size()];
+                for (int i = 0; i < list.size(); i++) {
+                    ControlsProfile cp = list.get(i);
+                    names[i] = cp.getName() + (cp.id == selId ? " (Active)" : "");
+                }
+                new android.app.AlertDialog.Builder(activity)
+                        .setTitle("Select Layout Profile")
+                        .setItems(names, (dlg, which) -> {
+                            ControlsProfile chosen = list.get(which);
+                            activeProfRef[0] = chosen;
+                            prefs.edit().putInt(KEY_PAD_PROFILE_ID, chosen.id).apply();
+                            tProfName.setText("Active: " + chosen.getName());
+                            host.onPadProfileChanged(chosen.id);
+                            Toast.makeText(activity, "Layout: " + chosen.getName(), Toast.LENGTH_SHORT).show();
+                        })
+                        .show();
+            });
+            LinearLayout.LayoutParams pLp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pLp1.rightMargin = Math.round(6 * d);
+            pRow1.addView(bSwitch, pLp1);
+
+            Button bDup = makeRainPillBtn(d, "Duplicate", false);
+            bDup.setTextSize(12f);
+            bDup.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+            bDup.setOnClickListener(v -> {
+                ControlsProfile src = activeProfRef[0];
+                if (src == null) {
+                    Toast.makeText(activity, "No active profile to duplicate.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                layoutIcm.loadProfiles(true);
+                ControlsProfile created = layoutIcm.duplicateProfile(src);
+                if (created != null) {
+                    activeProfRef[0] = created;
+                    prefs.edit().putInt(KEY_PAD_PROFILE_ID, created.id).apply();
+                    tProfName.setText("Active: " + created.getName());
+                    host.onPadProfileChanged(created.id);
+                    Toast.makeText(activity, "Created: " + created.getName(), Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(activity, "Could not duplicate profile.", Toast.LENGTH_SHORT).show();
+                }
+            });
+            pRow1.addView(bDup, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            rProf.addView(pRow1);
+
+            LinearLayout pRow2 = new LinearLayout(activity);
+            pRow2.setOrientation(LinearLayout.HORIZONTAL);
+            pRow2.setPadding(0, Math.round(6 * d), 0, 0);
+
+            Button bImp = makeRainPillBtn(d, "Import (.icp)", false);
+            bImp.setTextSize(12f);
+            bImp.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+            bImp.setOnClickListener(v -> {
+                close();
+                host.openImportLayout();
+            });
+            LinearLayout.LayoutParams pLp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            pLp2.rightMargin = Math.round(6 * d);
+            pRow2.addView(bImp, pLp2);
+
+            Button bExp = makeRainPillBtn(d, "Export (.icp)", false);
+            bExp.setTextSize(12f);
+            bExp.setPadding(Math.round(10 * d), Math.round(8 * d), Math.round(10 * d), Math.round(8 * d));
+            bExp.setOnClickListener(v -> {
+                ControlsProfile src = activeProfRef[0];
+                if (src == null) {
+                    Toast.makeText(activity, "No active profile to export.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                File exported = layoutIcm.exportProfile(src);
+                if (exported != null && exported.isFile()) {
+                    Toast.makeText(activity, "Exported: " + exported.getAbsolutePath(), Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(activity, "Export failed.", Toast.LENGTH_SHORT).show();
+                }
+            });
+            pRow2.addView(bExp, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            rProf.addView(pRow2);
+            tabBody.addView(rProf, rowLp);
+
+            bEdit.setOnClickListener(v -> {
                 close();
                 host.openControlsEditor();
             });
@@ -305,7 +420,7 @@ s = s.replace("import com.winlator.xenvironment.RootFS;", "import com.winlator.c
 s = s.replace("import com.winlator.xenvironment.RootFSInstaller;", "import com.winlator.cmod.xenvironment.ImageFsInstaller;")
 
 s = s.replace("private static final int REQ_IMPORT_EXE = 103;",
-              "private static final int REQ_IMPORT_EXE = 103;\n    private static final int REQ_IMPORT_DRIVER = 104;")
+              "private static final int REQ_IMPORT_EXE = 103;\n    private static final int REQ_IMPORT_DRIVER = 104;\n    private static final int REQ_IMPORT_LAYOUT = 105;")
 
 old_boot = """                RootFS rootFS = RootFS.find(this);
                 if (!rootFS.isValid() || rootFS.getVersion() < RootFSInstaller.LATEST_VERSION) {
@@ -365,6 +480,8 @@ new_res = """        } else if (requestCode == REQ_IMPORT_EXE && resultCode == R
             importLauncherExe(data.getData());
         } else if (requestCode == REQ_IMPORT_DRIVER && resultCode == RESULT_OK && data != null && data.getData() != null) {
             importCustomDriverZip(data.getData());
+        } else if (requestCode == REQ_IMPORT_LAYOUT && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importLayoutIcp(data.getData());
         }"""
 assert old_res in s, "onActivityResult REQ_IMPORT_EXE not found"
 s = s.replace(old_res, new_res, 1)
@@ -411,7 +528,9 @@ old_ed = """            ControlsProfile p = mgr.getProfile(3);
             Intent i = new Intent(this, ControlsEditorActivity.class);
             if (p != null) i.putExtra("profile_id", p.id);
             startActivity(i);"""
-new_ed = """            ControlsProfile p = mgr.getProfile(3);
+new_ed = """            int activePadId = prefs.getInt(RainDashboardDrawer.KEY_PAD_PROFILE_ID, 3);
+            ControlsProfile p = mgr.getProfile(activePadId);
+            if (p == null) p = mgr.getProfile(3);
             if (p == null) {
                 ArrayList<ControlsProfile> plist = mgr.getProfiles(true);
                 if (!plist.isEmpty()) p = plist.get(0);
@@ -457,6 +576,38 @@ new_host_end = """    @Override public void requestReturnToLauncher(boolean forc
 assert old_host_end in s, "requestReturnToLauncher stub not found"
 s = s.replace(old_host_end, """    @Override public void requestReturnToLauncher(boolean force) {}
     @Override public void toggleKeyboard() {}
+    @Override public void onPadProfileChanged(int profileId) {}
+
+    @Override
+    public void openImportLayout() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/json", "application/octet-stream", "*/*"});
+        startActivityForResult(intent, REQ_IMPORT_LAYOUT);
+    }
+
+    private void importLayoutIcp(Uri uri) {
+        try (java.io.InputStream is = getContentResolver().openInputStream(uri)) {
+            if (is == null) throw new java.io.IOException("Cannot open file");
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+            org.json.JSONObject json = new org.json.JSONObject(bos.toString("UTF-8"));
+            InputControlsManager icm = new InputControlsManager(this);
+            icm.loadProfiles(true);
+            ControlsProfile imported = icm.importProfile(json);
+            if (imported != null) {
+                prefs.edit().putInt(RainDashboardDrawer.KEY_PAD_PROFILE_ID, imported.id).apply();
+                Toast.makeText(this, "Layout imported: " + imported.getName(), Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "Invalid .icp layout file", Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable t) {
+            Toast.makeText(this, "Layout import failed: " + t.getMessage(), Toast.LENGTH_LONG).show();
+        }
+    }
 
     private void cancelRunningNotifications() {
         try {
@@ -807,8 +958,8 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionCode 68', 'versionCode 70')
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-2"')
+bs = bs.replace('versionCode 68', 'versionCode 71')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-3"')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'
 assert old_ph in bs, "manifestPlaceholders line not found in app/build.gradle"
@@ -1281,9 +1432,20 @@ assert old_obs in xs, "observeSoftKeyboardVisibility hook not found"
 xs = xs.replace(old_obs, new_obs, 1)
 
 old_res = "    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {\n        super.onActivityResult(requestCode, resultCode, data);"
-new_res = "    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {\n        super.onActivityResult(requestCode, resultCode, data);\n        if (requestCode == 9912 && rainGameOverlay != null) rainGameOverlay.onControlsEdited();"
+new_res = "    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {\n        super.onActivityResult(requestCode, resultCode, data);\n        if (requestCode == 9912 && rainGameOverlay != null) rainGameOverlay.onControlsEdited();\n        if (requestCode == com.winlator.rain.RainGameOverlay.REQ_IMPORT_LAYOUT && resultCode == RESULT_OK && rainGameOverlay != null) rainGameOverlay.onLayoutFilePicked(data);"
 assert old_res in xs, "onActivityResult not found"
 xs = xs.replace(old_res, new_res, 1)
+
+# Keep Wine processes alive while editing layout or briefly backgrounding Rain (prevents server DC!)
+old_onres = "            if (shouldSuspendGuestOnPause(shortcut)) {"
+new_onres = '            if (!getIntent().getBooleanExtra("rain_return_to_launcher", false) && shouldSuspendGuestOnPause(shortcut)) {'
+assert old_onres in xs, "onResume shouldSuspendGuestOnPause not found"
+xs = xs.replace(old_onres, new_onres, 1)
+
+old_onpause = "            boolean suspendGuest = shouldSuspendGuestOnPause(shortcut);"
+new_onpause = '            boolean suspendGuest = !getIntent().getBooleanExtra("rain_return_to_launcher", false) && shouldSuspendGuestOnPause(shortcut);'
+assert old_onpause in xs, "onPause shouldSuspendGuestOnPause not found"
+xs = xs.replace(old_onpause, new_onpause, 1)
 
 old_exit = """    private void exit() {
         if (!exiting.compareAndSet(false, true)) return;
@@ -1398,6 +1560,115 @@ assert old_exec in xs, "getWineStartCommand exec_path hook not found"
 xs = xs.replace(old_exec, new_exec, 1)
 
 open(xp, "w", encoding="utf-8").write(xs)
+
+# 10. ControlsEditorActivity.java — wire Done (Save & Exit) checkmark button in toolbar
+cep = os.path.join(up, "app/src/main/java/com/winlator/cmod/ControlsEditorActivity.java")
+ces = open(cep, "r", encoding="utf-8").read()
+old_ce = """                    startActivityForResult(intent, PICK_ICON_REQUEST);
+                });"""
+new_ce = """                    startActivityForResult(intent, PICK_ICON_REQUEST);
+                }, () -> {
+                    if (profile != null) profile.save();
+                    finish();
+                });"""
+assert old_ce in ces, "ControlsEditorComposeHost.create call not found in ControlsEditorActivity.java"
+ces = ces.replace(old_ce, new_ce, 1)
+open(cep, "w", encoding="utf-8").write(ces)
+
+# 11. ControlsEditorComposeHost.kt — (a) create(..., onDone) overload, (b) fix BindingField recomposition & family reset
+chp = os.path.join(up, "app/src/main/java/com/winlator/cmod/ui/inputcontrols/ControlsEditorComposeHost.kt")
+chs = open(chp, "r", encoding="utf-8").read()
+old_create = """    @JvmStatic
+    fun create(context: Context, profile: ControlsProfile, canvas: InputControlsView, callbacks: Callbacks): ComposeView {
+        val revision = mutableIntStateOf(0)
+        return ComposeView(context).apply {
+            tag = revision
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { WinZTheme { Editor(profile, canvas, callbacks, revision.intValue, embedCanvas = true, onDone = null) } }
+        }
+    }"""
+new_create = """    @JvmStatic
+    fun create(context: Context, profile: ControlsProfile, canvas: InputControlsView, callbacks: Callbacks): ComposeView {
+        return create(context, profile, canvas, callbacks, null)
+    }
+
+    @JvmStatic
+    fun create(context: Context, profile: ControlsProfile, canvas: InputControlsView, callbacks: Callbacks, onDone: Runnable?): ComposeView {
+        val revision = mutableIntStateOf(0)
+        return ComposeView(context).apply {
+            tag = revision
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+            setContent { WinZTheme { Editor(profile, canvas, callbacks, revision.intValue, embedCanvas = true, onDone = onDone?.let { { it.run() } }) } }
+        }
+    }"""
+assert old_create in chs, "create() not found in ControlsEditorComposeHost.kt"
+chs = chs.replace(old_create, new_create, 1)
+
+old_bf_call = """    bindingLabels.forEachIndexed { index, label ->
+        key(type, index) { BindingField(stringResource(label), element, index, save) }
+    }"""
+new_bf_call = """    bindingLabels.forEachIndexed { index, label ->
+        key(type, index) { BindingField(stringResource(label), element, index, revision, save) }
+    }"""
+assert old_bf_call in chs, "BindingField call not found in ControlsEditorComposeHost.kt"
+chs = chs.replace(old_bf_call, new_bf_call, 1)
+
+old_bf = """@Composable
+private fun BindingField(label: String, element: ControlElement, index: Int, save: () -> Unit) {
+    val current = element.getBindingAt(index)
+    var family by remember(element, index, current) {
+        mutableIntStateOf(if (current.isMouse) 1 else if (current.isGamepad) 2 else 0)
+    }
+    val options = when (family) {
+        1 -> Binding.mouseBindingValues().toList()
+        2 -> Binding.gamepadBindingValues().toList()
+        else -> Binding.keyboardBindingValues().toList()
+    }
+    Text(label, style = MaterialTheme.typography.labelMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) {
+            Choice(uiStr(R.string.ui_input), family, listOf(0, 1, 2), { listOf("Keyboard", "Mouse", "Gamepad")[it] }) { family = it }
+        }
+        Box(Modifier.weight(1f)) {
+            Choice(uiStr(R.string.binding), current, options, { it.toString() }) {
+                if (it != element.getBindingAt(index)) { element.setBindingAt(index, it); save() }
+            }
+        }
+    }
+}"""
+new_bf = """@Composable
+private fun BindingField(label: String, element: ControlElement, index: Int, revision: Int, save: () -> Unit) {
+    var current by remember(element, index, revision) { mutableStateOf(element.getBindingAt(index)) }
+    var family by remember(element, index) {
+        mutableIntStateOf(if (current.isMouse) 1 else if (current.isGamepad) 2 else 0)
+    }
+    val options = when (family) {
+        1 -> listOf(Binding.NONE) + Binding.mouseBindingValues().toList()
+        2 -> listOf(Binding.NONE) + Binding.gamepadBindingValues().toList()
+        else -> listOf(Binding.NONE) + Binding.keyboardBindingValues().toList()
+    }
+    val currentMatchesFamily = current == Binding.NONE || when (family) {
+        1 -> current.isMouse
+        2 -> current.isGamepad
+        else -> !current.isMouse && !current.isGamepad
+    }
+    val shownBinding = if (currentMatchesFamily) current else Binding.NONE
+    Text(label, style = MaterialTheme.typography.labelMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.weight(1f)) {
+            Choice(uiStr(R.string.ui_input), family, listOf(0, 1, 2), { listOf("Keyboard", "Mouse", "Gamepad")[it] }) { family = it }
+        }
+        Box(Modifier.weight(1f)) {
+            Choice(uiStr(R.string.binding), shownBinding, options, { if (it == Binding.NONE) "Select..." else it.toString() }) {
+                current = it
+                if (it != element.getBindingAt(index)) { element.setBindingAt(index, it); save() }
+            }
+        }
+    }
+}"""
+assert old_bf in chs, "BindingField function not found in ControlsEditorComposeHost.kt"
+chs = chs.replace(old_bf, new_bf, 1)
+open(chp, "w", encoding="utf-8").write(chs)
 
 print("All Bionic patches applied cleanly.")
 PY
