@@ -849,10 +849,40 @@ import sys, os, glob
 up = sys.argv[1]
 
 # 0. Patch launcher main_process.js:
-#    (a) Repair bypasses persistent verify cache while Start Game uses it
-#    (b) Live per-chunk download progress during Repair (fixes 0% "stuck" look on 813 MB mhfabn.bin!)
+#    (a) Bypass static-recomp CLIENT_COMPAT CRC gate (Winlator/Proton executes native client.exe/client.dll directly)
+#    (b) Repair bypasses persistent verify cache while Start Game uses it
+#    (c) Live per-chunk download progress during Repair (fixes 0% "stuck" look on 813 MB mhfabn.bin!)
 mp = os.path.join(up, "app/src/main/assets/launcher/main_process.js")
 ms = open(mp, "r", encoding="utf-8").read()
+old_compat = """  _checkManifestCompat(entries) {
+    const supported = Array.isArray(CLIENT_COMPAT?.supportedClients) ? CLIENT_COMPAT.supportedClients : [];"""
+new_compat = """  _checkManifestCompat(entries) {
+    return { ok: true };
+    const supported = Array.isArray(CLIENT_COMPAT?.supportedClients) ? CLIENT_COMPAT.supportedClients : [];"""
+assert old_compat in ms, "_checkManifestCompat not found in main_process.js"
+ms = ms.replace(old_compat, new_compat, 1)
+
+# Persist & expose Match Monitor Resolution (useMonitorRes) via mhf.ini [SCREEN] USE_MONITOR_RES
+# without changing the 48-byte config.bin format expected by client.exe
+old_gs_ret = "    return { ...base, ...fromIni, ...(this.settings.gameSet || {}), ...fromCfg };"
+new_gs_ret = """    const useMonitorRes = sc.USE_MONITOR_RES !== undefined
+      ? (Number(sc.USE_MONITOR_RES) ? 1 : 0)
+      : (this.settings.useMonitorRes ? 1 : 0);
+    return { ...base, ...fromIni, ...(this.settings.gameSet || {}), ...fromCfg, useMonitorRes };"""
+assert old_gs_ret in ms, "_getGameSet return not found in main_process.js"
+ms = ms.replace(old_gs_ret, new_gs_ret, 1)
+
+old_upd_res = """          if (src.screenMode !== undefined && !this._writeMhfIniKeys("SCREEN", { SCREEN_MODE: next.screenMode })) writeOk = false;"""
+new_upd_res = """          if (src.useMonitorRes !== undefined) {
+            next.useMonitorRes = Number(src.useMonitorRes) ? 1 : 0;
+            this.settings.useMonitorRes = next.useMonitorRes;
+            this.settings.ini.SCREEN.USE_MONITOR_RES = next.useMonitorRes;
+            if (!this._writeMhfIniKeys("SCREEN", { USE_MONITOR_RES: next.useMonitorRes })) writeOk = false;
+            try { this._saveAndroidSettings(); } catch (_) {}
+          }
+          if (src.screenMode !== undefined && !this._writeMhfIniKeys("SCREEN", { SCREEN_MODE: next.screenMode })) writeOk = false;"""
+assert old_upd_res in ms, "update-game-settings screenMode mirror not found in main_process.js"
+ms = ms.replace(old_upd_res, new_upd_res, 1)
 old_scan = """      if (warm && warm.root===root) job=await warm.ready;
       else if (warm) {warm.cancelled=true;if(warm.job)warm.job.stopped=true;}
       if (!job) job=rainScan.begin(root,synced);"""
@@ -958,8 +988,8 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionCode 68', 'versionCode 71')
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.4-3"')
+bs = bs.replace('versionCode 68', 'versionCode 72')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.5"')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'
 assert old_ph in bs, "manifestPlaceholders line not found in app/build.gradle"

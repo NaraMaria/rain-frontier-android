@@ -121,6 +121,7 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
     private volatile boolean rootfsReady = false;
     private volatile boolean importingExe = false;
     private volatile boolean launcherHasExeUpdate = false;
+    private volatile String latestRemoteExeSig = "";
     private RainDeviceProfile autoProfile;
     private String gameFolderPath;
 
@@ -572,6 +573,32 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
     }
 
     /** Background HEAD check for launcher installer (.exe) updates. */
+    private void saveCurrentRemoteExeSigAsync() {
+        Executors.newSingleThreadExecutor().execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(LAUNCHER_EXE_URL).openConnection();
+                conn.setRequestMethod("HEAD");
+                conn.setInstanceFollowRedirects(true);
+                conn.setConnectTimeout(3500);
+                conn.setReadTimeout(3500);
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 400) {
+                    String etag = conn.getHeaderField("ETag");
+                    String len = conn.getHeaderField("Content-Length");
+                    String sig = (etag != null ? etag : "") + "|" + (len != null ? len : "");
+                    if (!sig.equals("|")) {
+                        latestRemoteExeSig = sig;
+                        prefs.edit().putString(KEY_LAUNCHER_EXE_SIG, sig).apply();
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
     private void checkLauncherExeUpdateAsync() {
         if (!hasLauncherPaks()) return;
         Executors.newSingleThreadExecutor().execute(() -> {
@@ -587,6 +614,7 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                     String etag = conn.getHeaderField("ETag");
                     String len = conn.getHeaderField("Content-Length");
                     String sig = (etag != null ? etag : "") + "|" + (len != null ? len : "");
+                    if (!sig.equals("|")) latestRemoteExeSig = sig;
                     String saved = prefs.getString(KEY_LAUNCHER_EXE_SIG, "");
                     if (!sig.equals("|") && !saved.isEmpty() && !saved.equals(sig)) {
                         launcherHasExeUpdate = true;
@@ -771,6 +799,11 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                 boolean ok = msg != null && msg.startsWith("OK:");
                 if (ok) {
                     launcherHasExeUpdate = false;
+                    if (!latestRemoteExeSig.isEmpty()) {
+                        prefs.edit().putString(KEY_LAUNCHER_EXE_SIG, latestRemoteExeSig).apply();
+                    } else {
+                        saveCurrentRemoteExeSigAsync();
+                    }
                     if (launcherImportBtn != null) {
                         launcherImportBtn.setText(hasLauncherPaks() ? "Update .exe" : "Import .exe");
                         launcherImportBtn.setTextColor(0xFF27C7E8);
@@ -782,14 +815,14 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                 doneCard.setPadding(Math.round(24 * d), Math.round(20 * d), Math.round(24 * d), Math.round(18 * d));
                 TextView dt = new TextView(this);
                 dt.setText(ok
-                        ? ("Extraction complete (" + msg.substring(3) + (extractedUi > 0 ? (", UI=" + extractedUi) : "") + ").")
+                        ? "Extraction complete."
                         : ("Import failed: " + msg));
                 dt.setTextColor(ok ? 0xFF4ADE80 : 0xFFFCA5A5);
                 dt.setTextSize(14f);
                 dt.setGravity(Gravity.CENTER);
                 doneCard.addView(dt);
                 TextView sub = new TextView(this);
-                sub.setText(ok ? "Restart the app to use the updated launcher & .pak files." : "Please pick the official Rain Launcher setup .exe.");
+                sub.setText(ok ? "Restart the app to use the updated launcher." : "Please pick the official Rain Launcher setup .exe.");
                 sub.setTextColor(0xFFE5E5E5);
                 sub.setTextSize(12.5f);
                 sub.setGravity(Gravity.CENTER);
@@ -997,7 +1030,8 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
             final boolean lowRam = prefs.getBoolean(RainDashboardDrawer.KEY_LOW_RAM, false);
             final boolean dashFs = prefs.getBoolean(RainDashboardDrawer.KEY_FULLSCREEN, false);
             final boolean wantFullscreen = dashFs;
-            final String resLabel = (lowRam ? "960x544" : (cfg.width + "x" + cfg.height));
+            final int[] targetRes = resolveTargetResolution(cfg, lowRam);
+            final String resLabel = targetRes[0] + "x" + targetRes[1];
 
             // Ensure zero lingering Wine/winhandler/client.exe processes from prior sessions!
             RainRuntimeSetup.killOrphanWineProcesses();
@@ -1077,11 +1111,8 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
             c.setGraphicsDriver(drv + "," + GraphicsDrivers.GLADIO);
         }
 
-        if (lowRam) {
-            c.setScreenSize("960x544");
-        } else if (cfg != null && cfg.width >= 640 && cfg.height >= 480) {
-            c.setScreenSize(cfg.width + "x" + cfg.height);
-        }
+        int[] targetRes = resolveTargetResolution(cfg, lowRam);
+        c.setScreenSize(targetRes[0] + "x" + targetRes[1]);
 
         boolean hudOn = prefs.getBoolean(RainDashboardDrawer.KEY_HUD_ENABLED, true);
         boolean hudExtra = prefs.getBoolean(RainDashboardDrawer.KEY_HUD_CPU, false)
@@ -1095,6 +1126,23 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
         c.setDrives("D:" + AppUtils.DIRECTORY_DOWNLOADS
                 + "E:" + AppUtils.INTERNAL_STORAGE
                 + "F:" + gameDir);
+    }
+
+    private int[] resolveTargetResolution(RainConfigBridge cfg, boolean lowRam) {
+        if (lowRam) return new int[]{960, 544};
+        if (cfg != null && cfg.useMonitorRes) {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            int w = Math.max(dm.widthPixels, dm.heightPixels);
+            int h = Math.min(dm.widthPixels, dm.heightPixels);
+            w = Math.max(640, Math.min(4096, w));
+            h = Math.max(480, Math.min(4096, h));
+            return new int[]{w, h};
+        }
+        if (cfg != null && cfg.width >= 640 && cfg.height >= 480) {
+            return new int[]{cfg.width, cfg.height};
+        }
+        return new int[]{1280, 720};
     }
 
     private int dp(int v) {

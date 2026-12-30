@@ -28,11 +28,13 @@ public final class RainConfigBridge {
     public final int sampleRate;
     public final int sndBufferSize;
     public final int latinFont;       // 0=MS Gothic, 1=Consolas
+    public final boolean useMonitorRes;
     public final String source;
 
     private RainConfigBridge(int screenMode, int fullscreenMode, int width, int height,
                              int graphicsVer, int muteGame, int mainVolume,
-                             int sampleRate, int sndBufferSize, int latinFont, String source) {
+                             int sampleRate, int sndBufferSize, int latinFont,
+                             boolean useMonitorRes, String source) {
         this.screenMode = screenMode;
         this.fullscreenMode = fullscreenMode;
         this.width = width;
@@ -43,6 +45,7 @@ public final class RainConfigBridge {
         this.sampleRate = sampleRate;
         this.sndBufferSize = sndBufferSize;
         this.latinFont = latinFont;
+        this.useMonitorRes = useMonitorRes;
         this.source = source;
     }
 
@@ -79,11 +82,13 @@ public final class RainConfigBridge {
         int sm = (vals[0] >= 0 && vals[0] <= 2) ? vals[0] : 2;
         int fm = (vals[1] == 1 || vals[1] == 2) ? vals[1] : 2;
         int font = (vals[11] == 0 || vals[11] == 1) ? vals[11] : 1;
+        boolean useMonitorRes = gameFolder != null && readUseMonitorRes(new File(gameFolder, "mhf.ini"));
 
         RainConfigBridge out = new RainConfigBridge(
-                sm, fm, w, h, vals[4], vals[5], vals[6], vals[9], vals[10], font, src);
+                sm, fm, w, h, vals[4], vals[5], vals[6], vals[9], vals[10], font, useMonitorRes, src);
         Log.i(TAG, "Loaded (" + src + "): mode=" + sm + " fsType=" + fm
-                + " res=" + w + "x" + h + " latinFont=" + (font == 1 ? "Consolas" : "MS Gothic"));
+                + " res=" + w + "x" + h + " useMonitorRes=" + useMonitorRes
+                + " latinFont=" + (font == 1 ? "Consolas" : "MS Gothic"));
         return out;
     }
 
@@ -261,5 +266,30 @@ public final class RainConfigBridge {
             return null;
         }
         return any ? out : null;
+    }
+
+    private static boolean readUseMonitorRes(File ini) {
+        if (!ini.isFile()) return false;
+        String section = "";
+        try (BufferedReader br = new BufferedReader(new FileReader(ini))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) continue;
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    section = line.substring(1, line.length() - 1).trim().toUpperCase();
+                    continue;
+                }
+                if (!"SCREEN".equals(section)) continue;
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String k = line.substring(0, eq).trim().toUpperCase();
+                if ("USE_MONITOR_RES".equals(k)) {
+                    String v = line.substring(eq + 1).trim();
+                    return "1".equals(v) || "true".equalsIgnoreCase(v);
+                }
+            }
+        } catch (IOException ignored) {}
+        return false;
     }
 }
