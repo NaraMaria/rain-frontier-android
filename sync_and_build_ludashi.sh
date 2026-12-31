@@ -850,10 +850,28 @@ up = sys.argv[1]
 
 # 0. Patch launcher main_process.js:
 #    (a) Bypass static-recomp CLIENT_COMPAT CRC gate (Winlator/Proton executes native client.exe/client.dll directly)
-#    (b) Repair bypasses persistent verify cache while Start Game uses it
-#    (c) Live per-chunk download progress during Repair (fixes 0% "stuck" look on 813 MB mhfabn.bin!)
+#    (b) Content-addressed ?v=<crc32|md5> query on CDN downloads to bypass stale Cloudflare edge cache after Rain updates
+#    (c) Repair bypasses persistent verify cache while Start Game uses it
+#    (d) Live per-chunk download progress during Repair (fixes 0% "stuck" look on 813 MB mhfabn.bin!)
 mp = os.path.join(up, "app/src/main/assets/launcher/main_process.js")
 ms = open(mp, "r", encoding="utf-8").read()
+old_fetch_cdn = """  async _fetchClientCdn(relPath, opts, source="common") {
+    const encoded=relPath.split("/").map(encodeURIComponent).join("/");
+    return this.fetchImpl(CDN_BASE+"/client/"+source+"/"+encoded,opts);
+  }"""
+new_fetch_cdn = """  async _fetchClientCdn(relPath, opts, source="common", expected=null) {
+    const encoded=relPath.split("/").map(encodeURIComponent).join("/");
+    const tag = expected ? (expected.crc32 !== undefined ? (expected.crc32 >>> 0).toString(16) : (expected.md5 || "")) : "";
+    const qs = tag ? ("?v=" + encodeURIComponent(tag)) : "";
+    return this.fetchImpl(CDN_BASE+"/client/"+source+"/"+encoded+qs,opts);
+  }"""
+assert old_fetch_cdn in ms, "_fetchClientCdn not found in main_process.js"
+ms = ms.replace(old_fetch_cdn, new_fetch_cdn, 1)
+
+old_fetch_call = """const r = await this._fetchClientCdn(f.file, ctrl ? { signal: ctrl.signal } : undefined, expected?.source);"""
+new_fetch_call = """const r = await this._fetchClientCdn(f.file, ctrl ? { signal: ctrl.signal } : undefined, expected?.source, expected);"""
+assert old_fetch_call in ms, "_fetchClientCdn call site not found in main_process.js"
+ms = ms.replace(old_fetch_call, new_fetch_call, 1)
 old_compat = """  _checkManifestCompat(entries) {
     const supported = Array.isArray(CLIENT_COMPAT?.supportedClients) ? CLIENT_COMPAT.supportedClients : [];"""
 new_compat = """  _checkManifestCompat(entries) {
@@ -883,6 +901,13 @@ new_upd_res = """          if (src.useMonitorRes !== undefined) {
           if (src.screenMode !== undefined && !this._writeMhfIniKeys("SCREEN", { SCREEN_MODE: next.screenMode })) writeOk = false;"""
 assert old_upd_res in ms, "update-game-settings screenMode mirror not found in main_process.js"
 ms = ms.replace(old_upd_res, new_upd_res, 1)
+
+# Update hardcoded launcherVer displayed in Settings -> About (prefer server init value when present)
+ms = ms.replace(
+    'launcherVer: "1.1.4",',
+    'launcherVer: String(init.launcherVer || init.launcher_ver || "1.1.5"),',
+    1
+)
 old_scan = """      if (warm && warm.root===root) job=await warm.ready;
       else if (warm) {warm.cancelled=true;if(warm.job)warm.job.stopped=true;}
       if (!job) job=rainScan.begin(root,synced);"""
@@ -988,8 +1013,9 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionCode 68', 'versionCode 72')
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.5"')
+bs = bs.replace('versionCode 68', 'versionCode 73')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.5-1"')
+bs = bs.replace('signingConfig signingConfigs.upstream', 'signingConfig null')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'
 assert old_ph in bs, "manifestPlaceholders line not found in app/build.gradle"
@@ -1724,8 +1750,8 @@ build_variant() {
   local label="$2"
   local out_name="$3"
   echo "  -> Building $out_name ($pkg / '$label')..."
-  (cd "$UP" && ./gradlew :app:assembleDebug -PappId="$pkg" -PappLabel="$label" --no-daemon)
-  cp -f "$APP/build/outputs/apk/debug/app-debug.apk" "$ROOT/build/$out_name"
+  (cd "$UP" && ./gradlew :app:assembleRelease -PappId="$pkg" -PappLabel="$label" --no-daemon)
+  cp -f "$APP/build/outputs/apk/release/app-release-unsigned.apk" "$ROOT/build/$out_name"
   ls -lh "$ROOT/build/$out_name"
 }
 
