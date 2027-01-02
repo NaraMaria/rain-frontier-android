@@ -70,6 +70,7 @@ import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPOutputStream;
@@ -86,6 +87,7 @@ import java.util.zip.GZIPOutputStream;
 public class RainLauncherActivity extends AppCompatActivity implements RainDashboardDrawer.Host {
     private static final String TAG = "RainLauncher";
     private static final String LAUNCHER_EXE_URL = "https://cdn.rain-server.com/launcher/latest";
+    private static final String RAIN_DISCORD_INVITE = "https://discord.com/invite/TcpkpUpeGw";
     private static final int LAUNCHER_PORT = 18950;
     private static final int REQ_STORAGE = 101;
     private static final int REQ_FILE_CHOOSER = 102;
@@ -148,7 +150,6 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
         applyFullscreen();
         launchingGame = false;
         if (launcherBooted && webView != null) {
-            webView.resumeTimers();
             webView.onResume();
         } else if (hasStoragePermission() && !launcherBooted) {
             beginBootstrap();
@@ -159,7 +160,6 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
     protected void onPause() {
         if (webView != null) {
             webView.onPause();
-            webView.pauseTimers();
         }
         super.onPause();
     }
@@ -308,10 +308,9 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
     public String getGameResolutionLabel() {
         RainConfigBridge cfg = RainConfigBridge.read(gameFolderPath);
         boolean lowRam = prefs.getBoolean(RainDashboardDrawer.KEY_LOW_RAM, false);
-        int w = lowRam ? 960 : cfg.width;
-        int h = lowRam ? 544 : cfg.height;
+        int[] res = resolveTargetResolution(cfg, lowRam);
         String mode = cfg.screenMode == 1 ? "Fullscreen" : cfg.screenMode == 2 ? "Borderless" : "Windowed";
-        return w + "x" + h + " (" + mode + ")";
+        return res[0] + "x" + res[1] + " (" + mode + ")";
     }
 
     @Override
@@ -477,6 +476,38 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
             }
 
             @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture,
+                                          android.os.Message resultMsg) {
+                WebView.HitTestResult hit = view.getHitTestResult();
+                if (hit != null && hit.getExtra() != null && !hit.getExtra().isEmpty()) {
+                    openExternalUrl(Uri.parse(hit.getExtra()));
+                    return false;
+                }
+                WebView tmp = new WebView(RainLauncherActivity.this);
+                final boolean[] destroyed = {false};
+                Runnable cleanupTmp = () -> {
+                    if (!destroyed[0]) {
+                        destroyed[0] = true;
+                        try { tmp.destroy(); } catch (Throwable ignored) {}
+                    }
+                };
+                tmp.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
+                        Uri u = req != null ? req.getUrl() : null;
+                        if (u != null) openExternalUrl(u);
+                        cleanupTmp.run();
+                        return true;
+                    }
+                });
+                handler.postDelayed(cleanupTmp, 3000L);
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(tmp);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
+            @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
                 if (webFileCallback != null) webFileCallback.onReceiveValue(null);
                 webFileCallback = cb;
@@ -502,7 +533,7 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                         && u.getPort() == LAUNCHER_PORT) {
                     return false;
                 }
-                try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+                openExternalUrl(u);
                 return true;
             }
 
@@ -570,6 +601,19 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
 
         setContentView(rootLayout);
         pollAndLoadLauncher(0);
+    }
+
+    private void openExternalUrl(Uri u) {
+        if (u == null) return;
+        String scheme = u.getScheme();
+        if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return;
+        String host = u.getHost() != null ? u.getHost().toLowerCase(Locale.ENGLISH) : "";
+        Uri target = host.equals("auth.rain-server.com")
+                ? Uri.parse(RAIN_DISCORD_INVITE)
+                : u;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, target));
+        } catch (Exception ignored) {}
     }
 
     /** Background HEAD check for launcher installer (.exe) updates. */
@@ -755,8 +799,12 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
             File tmpExe = new File(getCacheDir(), "rain_setup_import.exe");
             File outDir = new File(getRainRootDir(), "Launcher");
             outDir.mkdirs();
+            File asarFile = new File(outDir, "resources/app.asar");
+            String prevAsarSig = sha256File(asarFile);
             String res;
             int uiFiles = 0;
+            boolean asarChanged = false;
+            boolean completeAssets = false;
             try {
                 if (getCacheDir().getUsableSpace() < 250L * 1024L * 1024L) {
                     throw new IOException("Need at least 250 MB free cache space");
@@ -773,6 +821,8 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                 // Atomic ASAR renderer directory swap
                 File asar = new File(outDir, "resources/app.asar");
                 if (asar.isFile()) {
+                    String nextAsarSig = sha256File(asar);
+                    asarChanged = !nextAsarSig.isEmpty() && !nextAsarSig.equals(prevAsarSig);
                     File tmpRend = new File(outDir, "android_renderer.tmp");
                     File bakRend = new File(outDir, "android_renderer.bak");
                     File curRend = new File(outDir, "android_renderer");
@@ -785,6 +835,7 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                         else if (bakRend.exists()) bakRend.renameTo(curRend);
                     }
                 }
+                completeAssets = hasLauncherPaks() && asar.isFile();
             } catch (Throwable t) {
                 res = "ERR:" + t.getMessage();
             } finally {
@@ -793,11 +844,12 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                 importingExe = false;
             }
             final String msg = res;
-            final int extractedUi = uiFiles;
+            final boolean didChangeAsar = asarChanged;
+            final boolean isComplete = completeAssets;
             handler.post(() -> {
                 try { progDlg.dismiss(); } catch (Throwable ignored) {}
-                boolean ok = msg != null && msg.startsWith("OK:");
-                if (ok) {
+                boolean ok = msg != null && msg.startsWith("OK:") && isComplete;
+                if (ok && (didChangeAsar || !launcherHasExeUpdate)) {
                     launcherHasExeUpdate = false;
                     if (!latestRemoteExeSig.isEmpty()) {
                         prefs.edit().putString(KEY_LAUNCHER_EXE_SIG, latestRemoteExeSig).apply();
@@ -848,6 +900,23 @@ public class RainLauncherActivity extends AppCompatActivity implements RainDashb
                 doneDlg.show();
             });
         });
+    }
+
+    private static String sha256File(File f) {
+        if (f == null || !f.isFile()) return "";
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[32768];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            byte[] dig = md.digest();
+            StringBuilder sb = new StringBuilder(dig.length * 2 + 16);
+            sb.append(f.length()).append(':');
+            for (byte b : dig) sb.append(String.format(Locale.US, "%02x", b & 0xFF));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     private static int readLe32(byte[] b, int off) {

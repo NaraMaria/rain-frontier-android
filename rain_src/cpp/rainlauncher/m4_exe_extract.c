@@ -332,7 +332,12 @@ int m4_extract_launcher_exe(const char *exe_path, const char *launcher_dir,
     if (res != SZ_OK) return -6;
     if (out_pak_cnt) *out_pak_cnt = pak_cnt;
     if (out_has_asar) *out_has_asar = has_asar;
-    return (pak_cnt > 0 || has_asar) ? 0 : -7;
+    if (pak_cnt < 3 || !has_asar) {
+        if (err_buf && err_cap)
+            snprintf(err_buf, err_cap, "Incomplete launcher archive (pak=%d, asar=%d)", pak_cnt, has_asar);
+        return -7;
+    }
+    return 0;
 }
 
 #ifdef M4_EXE_EXTRACT_CLI

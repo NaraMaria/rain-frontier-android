@@ -826,7 +826,8 @@ if [ -d "$ROOT/rain_src/gamepad_fix" ]; then
 fi
 
 cp -f "$RECOMP_BUILD/assets/THIRD_PARTY_LICENSES.txt" "$MAIN/assets/THIRD_PARTY_LICENSES.txt"
-cat >> "$MAIN/assets/THIRD_PARTY_LICENSES.txt" <<'LIC'
+if ! grep -q "Rain Frontier Client Runtime Components" "$MAIN/assets/THIRD_PARTY_LICENSES.txt"; then
+  cat >> "$MAIN/assets/THIRD_PARTY_LICENSES.txt" <<'LIC'
 
 ================================================================================
 Rain Frontier Client Runtime Components (Bionic Variant)
@@ -842,17 +843,21 @@ Rain Frontier Client Runtime Components (Bionic Variant)
 - Xidi (samuelgr/Xidi): BSD 3-Clause License
   https://github.com/samuelgr/Xidi
 LIC
+fi
 
 echo "[3/4] Applying minimal patches to build files, branding, TouchpadView, FrameRating, NotificationService, Repair progress & XServerDisplayActivity..."
 python3 - "$UP" <<'PY'
 import sys, os, glob
 up = sys.argv[1]
 
-# 0. Patch launcher main_process.js:
-#    (a) Bypass static-recomp CLIENT_COMPAT CRC gate (Winlator/Proton executes native client.exe/client.dll directly)
-#    (b) Content-addressed ?v=<crc32|md5> query on CDN downloads to bypass stale Cloudflare edge cache after Rain updates
+# 0. Patch launcher main_process.js (idempotent):
+#    (a) Bypass legacy CRC compatibility check (runs native Windows client directly)
+#    (b) Content-addressed ?v=<crc32|md5> query on CDN downloads to avoid stale edge cache
 #    (c) Repair bypasses persistent verify cache while Start Game uses it
-#    (d) Live per-chunk download progress during Repair (fixes 0% "stuck" look on 813 MB mhfabn.bin!)
+#    (d) Live per-chunk download progress during Repair
+#    (e) Clean orphaned *.part temp files safely at start of INSTALL / Repair
+#    (f) Return friendly error message on login connection failure
+#    (g) Keep Android launcher build in standard user mode
 mp = os.path.join(up, "app/src/main/assets/launcher/main_process.js")
 ms = open(mp, "r", encoding="utf-8").read()
 old_fetch_cdn = """  async _fetchClientCdn(relPath, opts, source="common") {
@@ -865,20 +870,27 @@ new_fetch_cdn = """  async _fetchClientCdn(relPath, opts, source="common", expec
     const qs = tag ? ("?v=" + encodeURIComponent(tag)) : "";
     return this.fetchImpl(CDN_BASE+"/client/"+source+"/"+encoded+qs,opts);
   }"""
-assert old_fetch_cdn in ms, "_fetchClientCdn not found in main_process.js"
-ms = ms.replace(old_fetch_cdn, new_fetch_cdn, 1)
+if old_fetch_cdn in ms:
+    ms = ms.replace(old_fetch_cdn, new_fetch_cdn, 1)
+else:
+    assert 'async _fetchClientCdn(relPath, opts, source="common", expected=null)' in ms, "_fetchClientCdn not found in main_process.js"
 
 old_fetch_call = """const r = await this._fetchClientCdn(f.file, ctrl ? { signal: ctrl.signal } : undefined, expected?.source);"""
 new_fetch_call = """const r = await this._fetchClientCdn(f.file, ctrl ? { signal: ctrl.signal } : undefined, expected?.source, expected);"""
-assert old_fetch_call in ms, "_fetchClientCdn call site not found in main_process.js"
-ms = ms.replace(old_fetch_call, new_fetch_call, 1)
+if old_fetch_call in ms:
+    ms = ms.replace(old_fetch_call, new_fetch_call, 1)
+else:
+    assert new_fetch_call in ms, "_fetchClientCdn call site not found in main_process.js"
+
 old_compat = """  _checkManifestCompat(entries) {
     const supported = Array.isArray(CLIENT_COMPAT?.supportedClients) ? CLIENT_COMPAT.supportedClients : [];"""
 new_compat = """  _checkManifestCompat(entries) {
     return { ok: true };
     const supported = Array.isArray(CLIENT_COMPAT?.supportedClients) ? CLIENT_COMPAT.supportedClients : [];"""
-assert old_compat in ms, "_checkManifestCompat not found in main_process.js"
-ms = ms.replace(old_compat, new_compat, 1)
+if old_compat in ms:
+    ms = ms.replace(old_compat, new_compat, 1)
+else:
+    assert new_compat in ms, "_checkManifestCompat not found in main_process.js"
 
 # Persist & expose Match Monitor Resolution (useMonitorRes) via mhf.ini [SCREEN] USE_MONITOR_RES
 # without changing the 48-byte config.bin format expected by client.exe
@@ -887,8 +899,10 @@ new_gs_ret = """    const useMonitorRes = sc.USE_MONITOR_RES !== undefined
       ? (Number(sc.USE_MONITOR_RES) ? 1 : 0)
       : (this.settings.useMonitorRes ? 1 : 0);
     return { ...base, ...fromIni, ...(this.settings.gameSet || {}), ...fromCfg, useMonitorRes };"""
-assert old_gs_ret in ms, "_getGameSet return not found in main_process.js"
-ms = ms.replace(old_gs_ret, new_gs_ret, 1)
+if old_gs_ret in ms:
+    ms = ms.replace(old_gs_ret, new_gs_ret, 1)
+else:
+    assert "const useMonitorRes = sc.USE_MONITOR_RES !== undefined" in ms, "_getGameSet return not found in main_process.js"
 
 old_upd_res = """          if (src.screenMode !== undefined && !this._writeMhfIniKeys("SCREEN", { SCREEN_MODE: next.screenMode })) writeOk = false;"""
 new_upd_res = """          if (src.useMonitorRes !== undefined) {
@@ -899,8 +913,9 @@ new_upd_res = """          if (src.useMonitorRes !== undefined) {
             try { this._saveAndroidSettings(); } catch (_) {}
           }
           if (src.screenMode !== undefined && !this._writeMhfIniKeys("SCREEN", { SCREEN_MODE: next.screenMode })) writeOk = false;"""
-assert old_upd_res in ms, "update-game-settings screenMode mirror not found in main_process.js"
-ms = ms.replace(old_upd_res, new_upd_res, 1)
+if "if (src.useMonitorRes !== undefined)" not in ms:
+    assert old_upd_res in ms, "update-game-settings screenMode mirror not found in main_process.js"
+    ms = ms.replace(old_upd_res, new_upd_res, 1)
 
 # Update hardcoded launcherVer displayed in Settings -> About (prefer server init value when present)
 ms = ms.replace(
@@ -908,14 +923,17 @@ ms = ms.replace(
     'launcherVer: String(init.launcherVer || init.launcher_ver || "1.1.5"),',
     1
 )
+
 old_scan = """      if (warm && warm.root===root) job=await warm.ready;
       else if (warm) {warm.cancelled=true;if(warm.job)warm.job.stopped=true;}
       if (!job) job=rainScan.begin(root,synced);"""
 new_scan = """      if (!repair && warm && warm.root===root) job=await warm.ready;
       else if (warm) {warm.cancelled=true;if(warm.job)warm.job.stopped=true;}
       if (!job) job=rainScan.begin(root,synced,null,!repair);"""
-assert old_scan in ms, "rainScan.begin call not found"
-ms = ms.replace(old_scan, new_scan, 1)
+if old_scan in ms:
+    ms = ms.replace(old_scan, new_scan, 1)
+else:
+    assert new_scan in ms, "rainScan.begin call not found"
 
 old_chunk = """                        if (value && value.length) {
                           const chunk = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
@@ -933,8 +951,10 @@ new_chunk = """                        if (value && value.length) {
                           if (useCrc) crcVal = crc32Buf(chunk, crcVal);
                           if (!ws.write(chunk)) await new Promise((res) => ws.once("drain", res));
                         }"""
-assert old_chunk in ms, "repair chunk loop not found"
-ms = ms.replace(old_chunk, new_chunk, 1)
+if old_chunk in ms:
+    ms = ms.replace(old_chunk, new_chunk, 1)
+else:
+    assert "downloadedBytes += chunk.length;" in ms, "repair chunk loop not found"
 
 old_rename_done = """              fs.renameSync(tmp, dst);
               repaired.push(f.file);
@@ -944,49 +964,134 @@ new_rename_done = """              fs.renameSync(tmp, dst);
               repaired.push(f.file);
               if (!(r.body && typeof r.body.getReader === "function")) downloadedBytes += gotLen;
               repairedOk = true;"""
-assert old_rename_done in ms, "repair downloadedBytes line not found"
-ms = ms.replace(old_rename_done, new_rename_done, 1)
+if old_rename_done in ms:
+    ms = ms.replace(old_rename_done, new_rename_done, 1)
+else:
+    assert 'if (!(r.body && typeof r.body.getReader === "function")) downloadedBytes += gotLen;' in ms, "repair downloadedBytes line not found"
 
 old_retry_err = """            } catch (err) {
               try { fs.unlinkSync(tmp); } catch (_) {}"""
 new_retry_err = """            } catch (err) {
               if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);
               try { fs.unlinkSync(tmp); } catch (_) {}"""
-# Track streamed bytes safely for rollback on mismatch/error
-ms = ms.replace(
-    "              let gotLen = 0;\n              if (r.body && typeof r.body.getReader === \"function\") {",
-    "              let gotLen = 0;\n              let r_stream_added = false;\n              if (r.body && typeof r.body.getReader === \"function\") {\n                r_stream_added = true;",
-    1
+if "if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);" not in ms:
+    ms = ms.replace(
+        "              let gotLen = 0;\n              if (r.body && typeof r.body.getReader === \"function\") {",
+        "              let gotLen = 0;\n              let r_stream_added = false;\n              if (r.body && typeof r.body.getReader === \"function\") {\n                r_stream_added = true;",
+        1
+    )
+    ms = ms.replace(
+        "              if (wanted !== undefined && gotLen !== wanted) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        "              if (wanted !== undefined && gotLen !== wanted) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        1
+    )
+    ms = ms.replace(
+        "              if (expected && expected.md5 && gotMd5 !== expected.md5) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        "              if (expected && expected.md5 && gotMd5 !== expected.md5) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        1
+    )
+    ms = ms.replace(
+        "              if (useCrc && gotCrc !== (expected.crc32 >>> 0)) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        "              if (useCrc && gotCrc !== (expected.crc32 >>> 0)) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
+        1
+    )
+    ms = ms.replace(
+        "            try {\n              bumpIdle();\n              const r = await this._fetchClientCdn",
+        "            let gotLen = 0, r_stream_added = false;\n            try {\n              bumpIdle();\n              const r = await this._fetchClientCdn",
+        1
+    )
+    ms = ms.replace(
+        "              let gotLen = 0;\n              let r_stream_added = false;\n              if (r.body && typeof r.body.getReader === \"function\") {",
+        "              if (r.body && typeof r.body.getReader === \"function\") {",
+        1
+    )
+    assert old_retry_err in ms, "retry err block not found"
+    ms = ms.replace(old_retry_err, new_retry_err, 1)
+
+# Safe orphaned *.part cleanup helper called only when no download/update is active
+part_helper = """function cleanPartFiles(dir) {
+  if (!dir || !fs.existsSync(dir)) return;
+  let items;
+  try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+  for (const e of items) {
+    const full = path.join(dir, e.name);
+    if (e.isDirectory()) cleanPartFiles(full);
+    else if (/\\.part$/i.test(e.name)) { try { fs.unlinkSync(full); } catch (_) {} }
+  }
+}
+"""
+if "function cleanPartFiles(" not in ms:
+    ms = part_helper + ms
+
+dl_anchor = """        this._dropClientPackage();
+        const idxPath = path.join(__dirname, "client_files.json.gz");"""
+if "cleanPartFiles(this.gameFolder);" not in ms:
+    assert dl_anchor in ms, "start-download anchor not found"
+    ms = ms.replace(dl_anchor, """        this._dropClientPackage();
+        cleanPartFiles(this.gameFolder);
+        const idxPath = path.join(__dirname, "client_files.json.gz");""", 1)
+
+upd_anchor = """        this._dropClientPackage();
+        const state = {
+          running: true,
+          isRepair: Boolean(isRepair),"""
+upd_patched = """        this._dropClientPackage();
+        cleanPartFiles(this.gameFolder);
+        const state = {
+          running: true,
+          isRepair: Boolean(isRepair),"""
+if upd_patched not in ms:
+    assert upd_anchor in ms, "update-client anchor not found"
+    ms = ms.replace(upd_anchor, upd_patched, 1)
+
+# Friendly connection error on login instead of raw IPC rejection
+old_login_call = """        const res = await call("POST", "/v2/launcher/auth", body);"""
+new_login_call = """        let res;
+        try {
+          res = await call("POST", "/v2/launcher/auth", body);
+        } catch (err) {
+          return { success: false, msg: "Connection failed. Please check your internet connection and try again." };
+        }"""
+if new_login_call not in ms:
+    assert old_login_call in ms, "launcher-login call not found"
+    ms = ms.replace(old_login_call, new_login_call, 1)
+
+old_unrec = '"Press Repair to quarantine extra files outside Client and restore missing or damaged files from Rain CDN.\\n"'
+new_unrec = '"Press Repair/Install to remove extra files and restore missing or damaged files from Rain CDN.\\n"'
+if old_unrec in ms:
+    ms = ms.replace(old_unrec, new_unrec, 1)
+
+old_staff_fn = "  _isRainStaff(initArg) {"
+new_staff_fn = "  _isRainStaff(initArg) {\n    return false;"
+if new_staff_fn not in ms:
+    assert old_staff_fn in ms, "_isRainStaff not found in main_process.js"
+    ms = ms.replace(old_staff_fn, new_staff_fn, 1)
+
+import re as _re
+ms = _re.sub(
+    r"const RAIN_STAFF_ROLE_IDS = new Set\(\[[\s\S]*?\]\);",
+    "const RAIN_STAFF_ROLE_IDS = new Set();",
+    ms,
+    count=1,
 )
-ms = ms.replace(
-    "              if (wanted !== undefined && gotLen !== wanted) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    "              if (wanted !== undefined && gotLen !== wanted) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    1
-)
-ms = ms.replace(
-    "              if (expected && expected.md5 && gotMd5 !== expected.md5) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    "              if (expected && expected.md5 && gotMd5 !== expected.md5) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    1
-)
-ms = ms.replace(
-    "              if (useCrc && gotCrc !== (expected.crc32 >>> 0)) {\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    "              if (useCrc && gotCrc !== (expected.crc32 >>> 0)) {\n                if (r_stream_added) downloadedBytes = Math.max(0, downloadedBytes - gotLen);\n                try { fs.unlinkSync(tmp); } catch (_) {}",
-    1
-)
-# Also define vars before try so catch can access them
-ms = ms.replace(
-    "            try {\n              bumpIdle();\n              const r = await this._fetchClientCdn",
-    "            let gotLen = 0, r_stream_added = false;\n            try {\n              bumpIdle();\n              const r = await this._fetchClientCdn",
-    1
-)
-ms = ms.replace(
-    "              let gotLen = 0;\n              let r_stream_added = false;\n              if (r.body && typeof r.body.getReader === \"function\") {",
-    "              if (r.body && typeof r.body.getReader === \"function\") {",
-    1
-)
-assert old_retry_err in ms, "retry err block not found"
-ms = ms.replace(old_retry_err, new_retry_err, 1)
 open(mp, "w", encoding="utf-8").write(ms)
+
+# 0a. Patch client_listing.js: ignore leftover *.part temp files without deleting mid-scan
+clp = os.path.join(up, "app/src/main/assets/launcher/client_listing.js")
+cls = open(clp, "r", encoding="utf-8").read()
+old_tmp = '    if (/^mhf\\.ini\\.tmp\\.[A-Za-z0-9]{6}$/.test(file)) { temp.push(file); return; }'
+new_tmp = '    if (/\\.part$/i.test(file)) return;\n    if (/^mhf\\.ini\\.tmp\\.[A-Za-z0-9]{6}$/.test(file)) { temp.push(file); return; }'
+if 'if (/\\.part$/i.test(file)) return;' not in cls:
+    assert old_tmp in cls, "temp check not found in client_listing.js"
+    cls = cls.replace(old_tmp, new_tmp, 1)
+    open(clp, "w", encoding="utf-8").write(cls)
+
+# 0a2. Patch webview_bridge.js: replace history on login/logout so Back never returns to Login
+wbp = os.path.join(up, "app/src/main/assets/launcher/webview_bridge.js")
+wbs = open(wbp, "r", encoding="utf-8").read()
+wbs = wbs.replace('window.location.href = "/?screen=3"', 'window.location.replace("/?screen=3")')
+wbs = wbs.replace('window.location.href = "/?screen=0"', 'window.location.replace("/?screen=0")')
+open(wbp, "w", encoding="utf-8").write(wbs)
 
 # 0b. Scrub user-visible "Winlator" / "Ludashi" strings across all res/values* XML files
 #     (Mandatory GPL-3.0 credits stay in Open-Source Credits dialog & THIRD_PARTY_LICENSES.txt!)
@@ -1013,8 +1118,8 @@ bp = os.path.join(up, "app/build.gradle")
 bs = open(bp, "r", encoding="utf-8").read()
 bs = bs.replace('buildToolsVersion "35.0.0"', 'buildToolsVersion "36.0.0"')
 bs = bs.replace("ndkVersion '29.0.14206865'", "ndkVersion '27.2.12479018'")
-bs = bs.replace('versionCode 68', 'versionCode 73')
-bs = bs.replace('versionName "5.1"', 'versionName "1.1.5-1"')
+bs = bs.replace('versionCode 68', 'versionCode 74')
+bs = bs.replace('versionName "5.1"', 'versionName "1.1.5-2"')
 bs = bs.replace('signingConfig signingConfigs.upstream', 'signingConfig null')
 old_ph = 'manifestPlaceholders["ludashiActionsBuild"] = officialCi ? "v1:${ciBranch}:${ciSha}:${ciRun}:${ciAttempt}" : "local"'
 new_ph = old_ph + '\n        manifestPlaceholders["rainAppLabel"] = (project.hasProperty("appLabel") && project.property("appLabel").toString().trim()) ? project.property("appLabel").toString().trim() : "Rain Frontier"'

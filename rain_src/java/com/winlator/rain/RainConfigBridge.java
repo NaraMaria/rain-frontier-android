@@ -125,6 +125,65 @@ public final class RainConfigBridge {
         }
     }
 
+    /** Minimal XPRESS (codec=1) decoder matching config_bin.js. */
+    private static byte[] xpressDecompress(byte[] data, int rawSize) {
+        byte[] out = new byte[rawSize];
+        int sp = 0, dp = 0, ind = 0, indBit = 0, nibIdx = -1;
+        while (sp < data.length && dp < rawSize) {
+            if (indBit == 0) {
+                if (sp + 4 > data.length) break;
+                ind = (data[sp] & 0xFF) | ((data[sp + 1] & 0xFF) << 8)
+                        | ((data[sp + 2] & 0xFF) << 16) | ((data[sp + 3] & 0xFF) << 24);
+                sp += 4;
+                indBit = 32;
+            }
+            indBit--;
+            if (((ind >>> indBit) & 1) == 0) {
+                out[dp++] = data[sp++];
+            } else {
+                if (sp + 2 > data.length) return null;
+                int tok = (data[sp] & 0xFF) | ((data[sp + 1] & 0xFF) << 8);
+                sp += 2;
+                int off = (tok >>> 3) + 1;
+                int len = tok & 7;
+                if (len == 7) {
+                    if (nibIdx < 0) {
+                        if (sp >= data.length) return null;
+                        nibIdx = sp;
+                        len = data[sp++] & 0x0F;
+                    } else {
+                        len = (data[nibIdx] & 0xFF) >>> 4;
+                        nibIdx = -1;
+                    }
+                    if (len == 15) {
+                        if (sp >= data.length) return null;
+                        len = data[sp++] & 0xFF;
+                        if (len == 255) {
+                            if (sp + 2 > data.length) return null;
+                            len = (data[sp] & 0xFF) | ((data[sp + 1] & 0xFF) << 8);
+                            sp += 2;
+                            if (len == 0) {
+                                if (sp + 4 > data.length) return null;
+                                len = (data[sp] & 0xFF) | ((data[sp + 1] & 0xFF) << 8)
+                                        | ((data[sp + 2] & 0xFF) << 16) | ((data[sp + 3] & 0xFF) << 24);
+                                sp += 4;
+                            }
+                            if (len < 7) return null;
+                            len -= 7;
+                        } else {
+                            len += 15;
+                        }
+                    }
+                    len += 7;
+                }
+                len += 3;
+                if (off <= 0 || off > dp || dp + len > rawSize) return null;
+                for (int k = 0; k < len; k++) out[dp] = out[dp++ - off];
+            }
+        }
+        return out;
+    }
+
     /** Minimal LZNT1 decoder matching config_bin.js (handles stored + compressed chunks). */
     private static byte[] lznt1Decompress(byte[] src, int rawSize) {
         byte[] out = new byte[rawSize];
@@ -195,7 +254,9 @@ public final class RainConfigBridge {
         xorStream(payload);
 
         byte[] inner;
-        if (codec == 2) {
+        if (codec == 1) {
+            inner = xpressDecompress(payload, rawSize);
+        } else if (codec == 2) {
             inner = lznt1Decompress(payload, rawSize);
         } else if (codec == 0) {
             inner = payload;
